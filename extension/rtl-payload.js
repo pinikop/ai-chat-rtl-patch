@@ -1,19 +1,28 @@
 // ===========================================================================
-// AI Chat RTL Support — Smart RTL Detection & Alignment
+// AI Web Chat RTL Support — Smart RTL Detection & Alignment
 //
 // Original author: @shraga100
 // Source: https://github.com/shraga100/claude-desktop-rtl-patch
+// Adapted as browser extension by Pini Koplovitch
 //
-// Runs as a browser extension content script on Claude, ChatGPT, and Gemini.
+// Runs as a content script on Claude, ChatGPT, and Gemini.
 // Auto-detects Hebrew/Arabic text and sets proper RTL direction on elements.
+//
 // Handles:
-//   - Chat input box: live direction switching as you type
-//   - AI responses: processes during streaming via MutationObserver
+//   - Chat input box: live direction switching as you type (scoped to composer only)
+//   - AI responses: per-element direction on p/li/h1-h6/blockquote/td/th etc.,
+//     processed during streaming via MutationObserver
 //   - Code blocks: forced LTR regardless of surrounding text
-//   - Mixed content: first-strong detection, with leading LTR noise stripped first
-//     (original had an any-RTL fallback that forced RTL on any element containing
-//      even one Hebrew/Arabic char — removed to prevent single foreign words from
-//      flipping an otherwise LTR sentence)
+//   - Mixed content: first-strong character determines direction; leading LTR noise
+//     (URLs, file paths, backtick spans) stripped before detection
+//
+// Design decisions:
+//   - Only semantic text elements are processed — generic div/span/button are not
+//     touched to avoid restyling unrelated UI chrome
+//   - Ownership tracked via data-ai-rtl-owned attribute: the extension only removes
+//     dir/styles it set itself, never clobbering page-authored bidi attributes
+//   - Original any-RTL fallback removed: a single Hebrew/Arabic char in an otherwise
+//     LTR element no longer flips the whole element to RTL
 // ===========================================================================
 
 // --- AI RTL PATCH START ---
@@ -113,20 +122,25 @@
                 if (dir) {
                     el.dir = dir;
                     el.style.direction = dir;
+                    el.setAttribute('data-ai-rtl-owned', '1');
                     if (el.tagName === 'LI') {
                         el.style.listStylePosition = (dir === 'rtl') ? 'inside' : '';
                         var parentList = el.closest('ul, ol');
-                        if (parentList && dir === 'rtl' && !parentList.hasAttribute('dir')) {
+                        if (parentList && dir === 'rtl' && !parentList.hasAttribute('data-ai-rtl-owned')) {
                             parentList.dir = 'rtl';
                             parentList.style.direction = 'rtl';
+                            parentList.setAttribute('data-ai-rtl-owned', '1');
                             var pl = getComputedStyle(parentList).paddingLeft;
                             if (parseFloat(pl) > 0) { parentList.style.paddingRight = pl; parentList.style.paddingLeft = '0'; }
                         }
                     }
                 } else {
-                    if (el.hasAttribute('dir')) el.removeAttribute('dir');
-                    el.style.direction = '';
-                    if (el.tagName === 'LI') el.style.listStylePosition = '';
+                    if (el.hasAttribute('data-ai-rtl-owned')) {
+                        el.removeAttribute('dir');
+                        el.removeAttribute('data-ai-rtl-owned');
+                        el.style.direction = '';
+                        if (el.tagName === 'LI') el.style.listStylePosition = '';
+                    }
                 }
             });
 
@@ -136,30 +150,16 @@
                 if (dir === 'rtl') {
                     el.dir = 'rtl';
                     el.style.direction = 'rtl';
+                    el.setAttribute('data-ai-rtl-owned', '1');
                     var pl = getComputedStyle(el).paddingLeft;
                     if (parseFloat(pl) > 0) { el.style.paddingRight = pl; el.style.paddingLeft = '0'; }
                 } else {
-                    if (el.hasAttribute('dir')) el.removeAttribute('dir');
-                    el.style.direction = '';
-                    el.style.paddingRight = ''; el.style.paddingLeft = '';
-                }
-            });
-        }
-
-        function processContainers(root) {
-            qsa(root, 'div, span, button, a, label').forEach(function(el) {
-                if (el.closest('pre') || el.closest('code') || el.closest(WRITING_SEL)) return;
-                if (el.querySelector('p, div, ul, ol, h1, h2, h3, h4, h5, h6, pre, table')) return;
-                if (/^(P|LI|H[1-6]|BLOCKQUOTE|TD|TH|UL|OL)$/.test(el.tagName)) return;
-                var text = (el.textContent || '').trim();
-                if (text.length < 2) return;
-                var dir = detectTextDir(text);
-                if (dir === 'rtl') {
-                    el.dir = 'rtl';
-                    el.style.textAlign = 'start';
-                } else if (el.hasAttribute('dir')) {
-                    el.removeAttribute('dir');
-                    el.style.textAlign = '';
+                    if (el.hasAttribute('data-ai-rtl-owned')) {
+                        el.removeAttribute('dir');
+                        el.removeAttribute('data-ai-rtl-owned');
+                        el.style.direction = '';
+                        el.style.paddingRight = ''; el.style.paddingLeft = '';
+                    }
                 }
             });
         }
@@ -178,7 +178,6 @@
 
         function processAll() {
             processText(document);
-            processContainers(document.body);
             processInput();
             forceCodeLTR(document.body);
         }
@@ -194,7 +193,9 @@
                 '[dir]{text-align:start!important}[dir="rtl"]{direction:rtl!important}[dir="ltr"]{direction:ltr!important}',
                 '[dir]>*:not([dir]):not(pre):not(code):not(.code-block__code){unicode-bidi:plaintext;text-align:start}'
             ].join('');
-            document.head.appendChild(s);
+            var target = document.head || document.documentElement;
+            if (!target) return;
+            target.appendChild(s);
         }
 
         function init() {
@@ -203,7 +204,7 @@
 
             document.addEventListener('input', function(e) {
                 var t = e.target;
-                if (!t || !(t.tagName === 'TEXTAREA' || t.tagName === 'INPUT' || t.isContentEditable)) return;
+                if (!t || !t.closest(WRITING_SEL)) return;
                 var text = t.textContent || t.innerText || t.value || '';
                 var dir = detectTextDir(text);
                 if (dir === 'rtl') {
@@ -243,7 +244,6 @@
                     if (roots.size > 0 && roots.size <= 30) {
                         roots.forEach(function(r) {
                             processText(r);
-                            processContainers(r);
                             forceCodeLTR(r);
                         });
                         processInput();

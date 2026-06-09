@@ -20,9 +20,12 @@ RTL detection logic by [@shraga100](https://github.com/shraga100/claude-desktop-
 
 ## How It Works
 
-A content script runs on each supported site and auto-detects Hebrew/Arabic text using a first-strong character algorithm. It sets `dir="rtl"` on affected elements in real-time (via MutationObserver during streaming), and keeps code blocks LTR.
+A content script runs on each supported site and auto-detects Hebrew/Arabic text. It sets `dir="rtl"` on affected elements in real-time via MutationObserver and keeps code blocks LTR.
 
-Detection is per-element for AI responses (each paragraph/list item is independent) and per-box for the chat input.
+- **Detection:** first-strong character algorithm — the first Hebrew/Arabic or Latin letter in an element decides its direction. Leading noise (URLs, file paths, backtick spans) is stripped before detection.
+- **Scope:** only semantic text elements (`p`, `li`, `h1`–`h6`, `blockquote`, `td`, `th`, etc.) are processed. Generic `div`/`span`/`button` elements are intentionally skipped to avoid touching UI chrome.
+- **Input box:** live direction switching scoped to the chat composer only, not other inputs on the page.
+- **Ownership:** the extension marks every element it modifies with `data-ai-rtl-owned` and only removes attributes/styles it set itself — page-authored `dir` attributes are never overwritten.
 
 ## Chrome Web Store
 
